@@ -1,0 +1,47 @@
+name: fix prep
+on:
+  workflow_dispatch:
+    inputs:
+      put_dv:
+        required: true
+      put_zip:
+        required: true
+env:
+  FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install ffmpeg
+        run: |
+          curl -fsSL --retry 5 -o /tmp/f.tar.xz "$FFMPEG_URL" && tar -xJf /tmp/f.tar.xz -C /opt
+          echo "/opt/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+      - name: Make the test sources
+        run: |
+          ffmpeg -v error -f lavfi -i testsrc2=s=1280x720:r=24:d=60 -f lavfi -i sine=f=440:d=60 \
+            -c:v libx265 -preset ultrafast -x265-params keyint=48:log-level=error -pix_fmt yuv420p10le -tag:v dvh1 -strict unofficial \
+            -c:a aac -metadata:s:a:0 language=hin dv.mp4
+          ffprobe -v error -show_entries stream=codec_name,codec_tag_string -of csv=p=0 dv.mp4
+          for e in 1 2; do
+            ffmpeg -v error -f lavfi -i testsrc2=s=1280x720:r=24:d=40 -f lavfi -i sine=f=$((300 * e)):d=40 \
+              -c:v libx264 -preset veryfast -c:a aac -metadata:s:a:0 language=hin Show.S01E0$e.720p.WEB-DL.mkv
+          done
+          zip -0 -q show.zip Show.S01E0*.mkv
+      - name: Which way of cutting works
+        run: |
+          try() { label="$1"; shift
+            if ffmpeg -nostdin -y -v error -ss 9 -to 31 -copyts -i dv.mp4 -map 0:0 -c copy "$@" -output_ts_offset 10 cut.mkv 2>err.txt
+            then echo "RESULT $label: OK, tag now $(ffprobe -v error -select_streams v -show_entries stream=codec_tag_string -of csv=p=0 cut.mkv | head -1)"
+            else echo "RESULT $label: FAILS - $(grep -m1 -iE 'tag|error' err.txt)"; fi; }
+          try as-now
+          try tag-0 -tag:v 0
+          try tag-hvc1 -tag:v hvc1
+          try tag-hevc -tag:v HEVC
+          try unofficial -strict unofficial
+      - name: Send the sources to storage
+        run: |
+          for pair in put_dv:dv.mp4 put_zip:show.zip; do
+            url=$(jq -r ".inputs.${pair%%:*}" "$GITHUB_EVENT_PATH"); echo "::add-mask::$url"
+            curl -fsS -X PUT --upload-file "${pair##*:}" "$url" && echo "sent ${pair##*:} $(stat -c %s ${pair##*:}) bytes"
+          done
