@@ -1,0 +1,29 @@
+name: wefim audio prep
+on:
+  workflow_dispatch:
+    inputs:
+      put_a:
+        required: true
+env:
+  FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install ffmpeg
+        run: |
+          curl -fsSL --retry 5 -o /tmp/f.tar.xz "$FFMPEG_URL" && tar -xJf /tmp/f.tar.xz -C /opt
+          echo "/opt/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+      - name: Make the test file
+        run: |
+          tone() { echo "-f lavfi -i sine=f=$1:d=60"; }
+          ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=24:d=60 $(tone 300) $(tone 400) $(tone 500) $(tone 600) \
+            -map 0 -map 1 -map 2 -map 3 -map 4 -c:v libx264 -preset veryfast -c:a aac -ac 2 \
+            -metadata:s:a:0 language=hin -metadata:s:a:1 language=eng -metadata:s:a:2 language=kor -metadata:s:a:3 language=tam \
+            -disposition:a:0 0 -disposition:a:1 0 -disposition:a:2 default -disposition:a:3 0 a.mkv
+          echo "a.mkv: $(ffprobe -v error -select_streams a -show_entries stream_tags=language:stream_disposition=default -of csv=p=0 a.mkv | tr '\n' ' ')"
+      - name: Send it to storage
+        run: |
+          url=$(jq -r ".inputs.put_a" "$GITHUB_EVENT_PATH"); echo "::add-mask::$url"
+          curl -fsS -X PUT --upload-file a.mkv "$url" && echo "sent a.mkv"
